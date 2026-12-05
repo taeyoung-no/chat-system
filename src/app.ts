@@ -1,6 +1,7 @@
 import express from "express";
 import { sessionMiddleware } from "./session.js";
 import { authRouter } from "./routes/auth.js";
+import { roomsRouter } from "./routes/rooms.js";
 import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
 
 export const app = express();
@@ -13,6 +14,7 @@ app.get("/api/hello", (_req, res) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/rooms", roomsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
