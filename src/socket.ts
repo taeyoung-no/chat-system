@@ -3,6 +3,7 @@ import type { Request } from "express";
 import { isValidObjectId } from "mongoose";
 import { sessionMiddleware } from "./session.js";
 import { User } from "./models/user.js";
+import { Room } from "./models/room.js";
 
 export function setupSocket(io: Server) {
   io.engine.use(sessionMiddleware);
@@ -21,16 +22,41 @@ export function setupSocket(io: Server) {
   });
 
   io.on("connection", (socket) => {
+    socket.on("join", async (data, ack) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const { roomId } = (data ?? {}) as Record<string, unknown>;
+      if (typeof roomId !== "string" || !isValidObjectId(roomId)) {
+        reply({ ok: false, message: "똑바로 입력하세요." });
+        return;
+      }
+
+      try {
+        if (!(await Room.exists({ _id: roomId }))) {
+          reply({ ok: false, message: "없는 방입니다." });
+          return;
+        }
+      } catch (err) {
+        console.error(err);
+        reply({ ok: false, message: "뭔가 잘못됨." });
+        return;
+      }
+
+      if (socket.data.roomId) socket.leave(socket.data.roomId);
+      socket.join(roomId);
+      socket.data.roomId = roomId;
+      reply({ ok: true });
+    });
+
     socket.on("message", (data, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
-      const { roomId, text } = (data ?? {}) as Record<string, unknown>;
-      if (
-        typeof roomId !== "string" ||
-        !isValidObjectId(roomId) ||
-        typeof text !== "string" ||
-        text.trim().length < 1 ||
-        text.trim().length > 200
-      ) {
+      const roomId = socket.data.roomId;
+      if (!roomId) {
+        reply({ ok: false, message: "방부터 들어가세요." });
+        return;
+      }
+
+      const { text } = (data ?? {}) as Record<string, unknown>;
+      if (typeof text !== "string" || text.trim().length < 1 || text.trim().length > 200) {
         reply({ ok: false, message: "똑바로 입력하세요." });
         return;
       }
