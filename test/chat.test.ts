@@ -1,0 +1,117 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Server } from "socket.io";
+import { io as connect, type Socket } from "socket.io-client";
+import { Types } from "mongoose";
+import { app } from "../src/app.js";
+import { setupSocket } from "../src/socket.js";
+import { Room } from "../src/models/room.js";
+import { signupAndLogin } from "./helpers.js";
+
+const httpServer = createServer(app);
+const io = new Server(httpServer);
+setupSocket(io);
+
+let url: string;
+let cookie: string;
+let roomA: string;
+let roomB: string;
+const sockets: Socket[] = [];
+
+beforeAll(async () => {
+  await new Promise<void>((resolve) => httpServer.listen(0, resolve));
+  url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await io.close();
+});
+
+beforeEach(async () => {
+  let userId: string;
+  ({ cookie, userId } = await signupAndLogin());
+  roomA = (await Room.create({ name: "A", owner: userId })).id;
+  roomB = (await Room.create({ name: "B", owner: userId })).id;
+});
+
+afterEach(() => {
+  sockets.splice(0).forEach((socket) => socket.close());
+});
+
+function open(withCookie = true) {
+  const socket = connect(url, {
+    transports: ["websocket"],
+    extraHeaders: withCookie ? { cookie } : {},
+    reconnection: false,
+    forceNew: true,
+  });
+  sockets.push(socket);
+  return new Promise<Socket>((resolve, reject) => {
+    socket.on("connect", () => resolve(socket));
+    socket.on("connect_error", (err) => reject(err));
+  });
+}
+
+const join = (socket: Socket, roomId: string) => socket.emitWithAck("join", { roomId });
+const send = (socket: Socket, text: string) => socket.emitWithAck("message", { text });
+const nextMessage = (socket: Socket) => new Promise((resolve) => socket.once("message", resolve));
+const received = (socket: Socket) => {
+  const messages: unknown[] = [];
+  socket.on("message", (m) => messages.push(m));
+  return messages;
+};
+
+describe("connect", () => {
+  it("로그인 안 했으면 거부", async () => {
+    await expect(open(false)).rejects.toThrow();
+  });
+});
+
+describe("join", () => {
+  it("없는 방이면 실패", async () => {
+    const socket = await open();
+    expect(await join(socket, new Types.ObjectId().toString())).toMatchObject({ ok: false });
+  });
+});
+
+describe("message", () => {
+  it("방에 안 들어갔으면 실패", async () => {
+    const socket = await open();
+    expect(await send(socket, "Hello, World!")).toMatchObject({ ok: false });
+  });
+
+  it("text가 공백이면 실패", async () => {
+    const socket = await open();
+    await join(socket, roomA);
+    expect(await send(socket, " ")).toMatchObject({ ok: false });
+  });
+
+  it("같은 방 사람만 받음", async () => {
+    const [sender, sameRoom, otherRoom] = await Promise.all([open(), open(), open()]);
+    await join(sender, roomA);
+    await join(sameRoom, roomA);
+    await join(otherRoom, roomB);
+    const otherRoomMessages = received(otherRoom);
+
+    const arrived = nextMessage(sameRoom);
+    expect(await send(sender, "Hello, World!")).toEqual({ ok: true });
+
+    expect(await arrived).toEqual({ username: "username", text: "Hello, World!", sentAt: expect.any(Number) });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(otherRoomMessages).toEqual([]);
+  });
+
+  it("다른 방으로 옮기면 이전 방 메시지 안 받음", async () => {
+    const [sender, mover] = await Promise.all([open(), open()]);
+    await join(sender, roomA);
+    await join(mover, roomA);
+    await join(mover, roomB);
+    const moverMessages = received(mover);
+
+    await send(sender, "Hello, World!");
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(moverMessages).toEqual([]);
+  });
+});

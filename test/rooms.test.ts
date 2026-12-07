@@ -2,18 +2,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { app } from "../src/app.js";
 import { Room } from "../src/models/room.js";
-
-const creds = { username: "username", password: "qwer1234" };
+import { signupAndLogin } from "./helpers.js";
 
 let cookie: string;
 let userId: string;
 
 beforeEach(async () => {
-  const signupRes = await request(app).post("/api/auth/signup").send(creds);
-  userId = signupRes.body.id;
-
-  const loginRes = await request(app).post("/api/auth/login").send(creds);
-  cookie = (loginRes.headers["set-cookie"] as unknown as string[])[0].split(";")[0];
+  ({ cookie, userId } = await signupAndLogin());
 });
 
 const createRoom = (body: unknown, withCookie = true) => {
