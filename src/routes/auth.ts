@@ -4,7 +4,7 @@ import bcrypt from "bcrypt";
 
 export const authRouter = Router();
 
-const USERNAME_RULE = /^[a-zA-Z0-9_]{3,20}$/;
+const USERNAME_RULE = /^[a-zA-Z0-9_]{4,20}$/;
 
 function parseCredentials(body: unknown) {
   const { username, password } = (body ?? {}) as Record<string, unknown>;
