@@ -5,7 +5,13 @@ import { sessionMiddleware } from "./session.js";
 import { User } from "./models/user.js";
 import { Room } from "./models/room.js";
 
+const BATCH_INTERVAL = 100;
+
+type Message = { username: string; text: string; sentAt: number };
+
 export function setupSocket(io: Server) {
+  const buffers = new Map<string, Message[]>(); // roomId -> 아직 안 보낸 메시지
+
   io.engine.use(sessionMiddleware);
 
   io.use(async (socket, next) => {
@@ -61,11 +67,14 @@ export function setupSocket(io: Server) {
         return;
       }
 
-      io.to(roomId).emit("message", {
-        username: socket.data.username,
-        text: text.trim(),
-        sentAt: Date.now(),
-      });
+      if (!buffers.has(roomId)) {
+        buffers.set(roomId, []);
+        setTimeout(() => {
+          io.to(roomId).emit("messages", buffers.get(roomId));
+          buffers.delete(roomId);
+        }, BATCH_INTERVAL);
+      }
+      buffers.get(roomId)!.push({ username: socket.data.username, text: text.trim(), sentAt: Date.now() });
       reply({ ok: true });
     });
   });

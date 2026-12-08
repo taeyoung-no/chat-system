@@ -55,10 +55,10 @@ function open(withCookie = true) {
 
 const join = (socket: Socket, roomId: string) => socket.emitWithAck("join", { roomId });
 const send = (socket: Socket, text: string) => socket.emitWithAck("message", { text });
-const nextMessage = (socket: Socket) => new Promise((resolve) => socket.once("message", resolve));
+const nextMessages = (socket: Socket) => new Promise((resolve) => socket.once("messages", resolve));
 const received = (socket: Socket) => {
   const messages: unknown[] = [];
-  socket.on("message", (m) => messages.push(m));
+  socket.on("messages", (batch: unknown[]) => messages.push(...batch));
   return messages;
 };
 
@@ -94,10 +94,10 @@ describe("message", () => {
     await join(otherRoom, roomB);
     const otherRoomMessages = received(otherRoom);
 
-    const arrived = nextMessage(sameRoom);
+    const arrived = nextMessages(sameRoom);
     expect(await send(sender, "Hello, World!")).toEqual({ ok: true });
 
-    expect(await arrived).toEqual({ username: "username", text: "Hello, World!", sentAt: expect.any(Number) });
+    expect(await arrived).toEqual([{ username: "username", text: "Hello, World!", sentAt: expect.any(Number) }]);
     await new Promise((r) => setTimeout(r, 50));
     expect(otherRoomMessages).toEqual([]);
   });
@@ -111,7 +111,7 @@ describe("message", () => {
 
     await send(sender, "Hello, World!");
 
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 200));
     expect(moverMessages).toEqual([]);
   });
 });

@@ -55,7 +55,10 @@ async function viewer() {
   }
 
   socket.on("disconnect", (reason) => reason === "ping timeout" && disconnected++);
-  socket.on("message", (msg: { text: string }) => latencies.push(Date.now() - Number(msg.text)));
+  socket.on("messages", (batch: { text: string }[]) => {
+    const now = Date.now();
+    batch.forEach((msg) => latencies.push(now - Number(msg.text)));
+  });
   const res = await socket.emitWithAck("join", { roomId });
   if (!res.ok) joinFailed++;
   return socket;
