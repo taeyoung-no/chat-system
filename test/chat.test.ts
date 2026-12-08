@@ -102,6 +102,21 @@ describe("message", () => {
     expect(otherRoomMessages).toEqual([]);
   });
 
+  it("샘플링 결과 중복이 없으며 순서를 유지함", async () => {
+    const [sender, receiver] = await Promise.all([open(), open()]);
+    await join(sender, roomA);
+    await join(receiver, roomA);
+
+    const arrived = nextMessages(receiver);
+    const texts = Array.from({ length: 40 }, (_, i) => String(i + 1));
+    await Promise.all(texts.map((text) => send(sender, text)));
+
+    const batch = (await arrived) as { text: string }[];
+    const got = batch.map(({ text }) => Number(text));
+    expect(got).toHaveLength(30);
+    expect(got).toEqual([...new Set(got)].sort((a, b) => a - b));
+  });
+
   it("다른 방으로 옮기면 이전 방 메시지 안 받음", async () => {
     const [sender, mover] = await Promise.all([open(), open()]);
     await join(sender, roomA);

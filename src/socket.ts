@@ -6,11 +6,20 @@ import { User } from "./models/user.js";
 import { Room } from "./models/room.js";
 
 const BATCH_INTERVAL = 100;
+const MAX_PER_SECOND = 30;
 
 type Message = { username: string; text: string; sentAt: number };
 
+function sample<T>(items: T[], n: number) {
+  if (items.length <= n) return items;
+  const picked = new Set<number>();
+  while (picked.size < n) picked.add(Math.floor(Math.random() * items.length));
+  return items.filter((_, i) => picked.has(i));
+}
+
 export function setupSocket(io: Server) {
   const buffers = new Map<string, Message[]>(); // roomId -> 아직 안 보낸 메시지
+  const lastSentAt = new Map<string, number>();
 
   io.engine.use(sessionMiddleware);
 
@@ -70,7 +79,11 @@ export function setupSocket(io: Server) {
       if (!buffers.has(roomId)) {
         buffers.set(roomId, []);
         setTimeout(() => {
-          io.to(roomId).emit("messages", buffers.get(roomId));
+          const now = Date.now();
+          const elapsed = Math.min(now - (lastSentAt.get(roomId) ?? 0), 1000);
+          lastSentAt.set(roomId, now);
+          const max = Math.round((MAX_PER_SECOND * elapsed) / 1000);
+          io.to(roomId).emit("messages", sample(buffers.get(roomId)!, max));
           buffers.delete(roomId);
         }, BATCH_INTERVAL);
       }
