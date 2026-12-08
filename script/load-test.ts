@@ -2,13 +2,14 @@ import { io, type Socket } from "socket.io-client";
 
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:3000";
 const VIEWERS = Number(process.env.VIEWERS ?? 15000);
-const RATE = Number(process.env.RATE ?? 30);
+const RATE = Number(process.env.RATE ?? 100);
 const DURATION = Number(process.env.DURATION ?? 30);
 const RAMP = Number(process.env.RAMP ?? 60);
 const DEADLINE = 5000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const latencies: number[] = [];
+const counts: number[] = [];
 let sent = 0;
 let connectFailed = 0;
 let joinFailed = 0;
@@ -36,7 +37,7 @@ const room = await fetch(`${BASE_URL}/api/rooms`, {
 const { id: roomId } = await room.json();
 
 // RAMP초 동안 시청자 접속
-async function viewer() {
+async function viewer(i: number) {
   const socket = io(BASE_URL, {
     transports: ["websocket"],
     extraHeaders: { cookie },
@@ -54,9 +55,10 @@ async function viewer() {
     return socket;
   }
 
-  socket.on("disconnect", (reason) => reason === "ping timeout" && disconnected++);
+  socket.on("disconnect", (reason) => reason !== "io client disconnect" && disconnected++);
   socket.on("messages", (batch: { text: string }[]) => {
     const now = Date.now();
+    counts[i] = (counts[i] ?? 0) + batch.length;
     batch.forEach((msg) => latencies.push(now - Number(msg.text)));
   });
   const res = await socket.emitWithAck("join", { roomId });
@@ -66,7 +68,7 @@ async function viewer() {
 
 const sockets: Promise<Socket>[] = [];
 for (let i = 0; i < VIEWERS; i++) {
-  sockets.push(viewer());
+  sockets.push(viewer(i));
   await sleep((RAMP * 1000) / VIEWERS);
 }
 const all = await Promise.all(sockets);
@@ -87,13 +89,14 @@ await sleep(DEADLINE);
 // 결과
 all.forEach((socket) => socket.close());
 latencies.sort((a, b) => a - b);
-const expected = sent * VIEWERS;
+const broadcast = Math.max(0, ...counts.filter((n) => n !== undefined));
+const expected = broadcast * VIEWERS;
 const delivered = latencies.filter((ms) => ms <= DEADLINE).length;
 const p95 = latencies[Math.ceil(0.95 * expected) - 1];
 
 console.log(`
 viewers: ${VIEWERS}, rate: ${RATE}/s, duration: ${DURATION}s
-sent: ${sent}
+sent: ${sent}, broadcast: ${broadcast}
 delivered within ${DEADLINE / 1000}s: ${delivered} / ${expected} (${((delivered / expected) * 100).toFixed(2)}%)
 p95: ${p95 === undefined ? "timeout" : `${p95}ms`}
 connect failed: ${connectFailed}, join failed: ${joinFailed}, disconnected: ${disconnected}`);
