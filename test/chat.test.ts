@@ -5,31 +5,45 @@ import { Server } from "socket.io";
 import { io as connect, type Socket } from "socket.io-client";
 import { Types } from "mongoose";
 import { createClient } from "redis";
+import { createAdapter } from "@socket.io/redis-adapter";
 import { app } from "../src/app.js";
 import { setupSocket } from "../src/socket.js";
 import { Room } from "../src/models/room.js";
 import { signupAndLogin } from "./helpers.js";
 
-const httpServer = createServer(app);
-const io = new Server(httpServer);
-const redis = createClient({ url: process.env.REDIS_URL });
-setupSocket(io, redis);
+async function startInstance() {
+  const httpServer = createServer(app);
+  const io = new Server(httpServer);
+  const redis = createClient({ url: process.env.REDIS_URL });
+  const subClient = redis.duplicate();
+  await Promise.all([redis.connect(), subClient.connect()]);
+  io.adapter(createAdapter(redis, subClient));
+  setupSocket(io, redis);
 
-let url: string;
+  await new Promise<void>((resolve) => httpServer.listen(0, resolve));
+  const url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+  const close = async () => {
+    await io.close();
+    await Promise.all([redis.close(), subClient.close()]);
+  };
+  return { url, close };
+}
+
+let instances: Awaited<ReturnType<typeof startInstance>>[];
+let urlA: string;
+let urlB: string;
 let cookie: string;
 let roomA: string;
 let roomB: string;
 const sockets: Socket[] = [];
 
 beforeAll(async () => {
-  await redis.connect();
-  await new Promise<void>((resolve) => httpServer.listen(0, resolve));
-  url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+  instances = await Promise.all([startInstance(), startInstance()]);
+  [urlA, urlB] = instances.map(({ url }) => url);
 });
 
 afterAll(async () => {
-  await io.close();
-  redis.destroy();
+  await Promise.all(instances.map(({ close }) => close()));
 });
 
 beforeEach(async () => {
@@ -43,7 +57,7 @@ afterEach(() => {
   sockets.splice(0).forEach((socket) => socket.close());
 });
 
-function open(withCookie = true) {
+function open(url = urlA, withCookie = true) {
   const socket = connect(url, {
     transports: ["websocket"],
     extraHeaders: withCookie ? { cookie } : {},
@@ -68,7 +82,7 @@ const received = (socket: Socket) => {
 
 describe("connect", () => {
   it("로그인 안 했으면 거부", async () => {
-    await expect(open(false)).rejects.toThrow();
+    await expect(open(urlA, false)).rejects.toThrow();
   });
 });
 
@@ -132,5 +146,20 @@ describe("message", () => {
 
     await new Promise((r) => setTimeout(r, 200));
     expect(moverMessages).toEqual([]);
+  });
+});
+
+describe("멀티 인스턴스", () => {
+  it("인스턴스 두 개여도 정상 작동", async () => {
+    const [senderA, senderB, receiverA, receiverB] = await Promise.all([open(urlA), open(urlB), open(urlA), open(urlB)]);
+    await Promise.all([senderA, senderB, receiverA, receiverB].map((socket) => join(socket, roomA)));
+
+    const arrived = Promise.all([nextMessages(receiverA), nextMessages(receiverB)]);
+    const texts = Array.from({ length: 20 }, (_, i) => String(i + 1));
+    await Promise.all(texts.flatMap((text) => [send(senderA, `A${text}`), send(senderB, `B${text}`)]));
+
+    const [batchA, batchB] = await arrived;
+    expect(batchA).toHaveLength(30);
+    expect(batchB).toEqual(batchA);
   });
 });
