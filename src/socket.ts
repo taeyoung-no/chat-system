@@ -1,4 +1,5 @@
 import type { Server } from "socket.io";
+import type { RedisClientType } from "redis";
 import type { Request } from "express";
 import { isValidObjectId } from "mongoose";
 import { sessionMiddleware } from "./session.js";
@@ -17,9 +18,26 @@ function sample<T>(items: T[], n: number) {
   return items.filter((_, i) => picked.has(i));
 }
 
-export function setupSocket(io: Server) {
-  const buffers = new Map<string, Message[]>(); // roomId -> 아직 안 보낸 메시지
-  const lastSentAt = new Map<string, number>();
+const bufferKey = (roomId: string) => `chat:buffer:${roomId}`;
+const lockKey = (roomId: string) => `chat:flush:${roomId}`;
+const lastSentKey = (roomId: string) => `chat:last:${roomId}`;
+
+export function setupSocket(io: Server, redis: RedisClientType<{}, {}, {}, 3>) {
+  async function flush(roomId: string) {
+    const now = Date.now();
+    const [items, , , last] = await redis
+      .multi()
+      .lRange(bufferKey(roomId), 0, -1)
+      .del(bufferKey(roomId))
+      .del(lockKey(roomId))
+      .set(lastSentKey(roomId), String(now), { GET: true, expiration: { type: "PX", value: 1000 } })
+      .execTyped();
+
+    const elapsed = Math.min(now - Number(last ?? 0), 1000);
+    const max = Math.round((MAX_PER_SECOND * elapsed) / 1000);
+    const messages = items.map((item) => JSON.parse(item) as Message);
+    if (messages.length > 0) io.to(roomId).emit("messages", sample(messages, max));
+  }
 
   io.engine.use(sessionMiddleware);
 
@@ -62,7 +80,7 @@ export function setupSocket(io: Server) {
       reply({ ok: true });
     });
 
-    socket.on("message", (data, ack) => {
+    socket.on("message", async (data, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
       const roomId = socket.data.roomId;
       if (!roomId) {
@@ -76,19 +94,19 @@ export function setupSocket(io: Server) {
         return;
       }
 
-      if (!buffers.has(roomId)) {
-        buffers.set(roomId, []);
-        setTimeout(() => {
-          const now = Date.now();
-          const elapsed = Math.min(now - (lastSentAt.get(roomId) ?? 0), 1000);
-          lastSentAt.set(roomId, now);
-          const max = Math.round((MAX_PER_SECOND * elapsed) / 1000);
-          io.to(roomId).emit("messages", sample(buffers.get(roomId)!, max));
-          buffers.delete(roomId);
-        }, BATCH_INTERVAL);
+      const message: Message = { username: socket.data.username, text: text.trim(), sentAt: Date.now() };
+      try {
+        const [, locked] = await redis
+          .multi()
+          .rPush(bufferKey(roomId), JSON.stringify(message))
+          .set(lockKey(roomId), "1", { condition: "NX", expiration: { type: "PX", value: 1000 } })
+          .execTyped();
+        if (locked === "OK") setTimeout(() => flush(roomId).catch(console.error), BATCH_INTERVAL);
+        reply({ ok: true });
+      } catch (err) {
+        console.error(err);
+        reply({ ok: false, message: "뭔가 잘못됨." });
       }
-      buffers.get(roomId)!.push({ username: socket.data.username, text: text.trim(), sentAt: Date.now() });
-      reply({ ok: true });
     });
   });
 }

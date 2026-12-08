@@ -11,12 +11,12 @@ await connectDB();
 const httpServer = createServer(app);
 const io = new Server(httpServer);
 
-const pubClient = createClient({ url: process.env.REDIS_URL });
-const subClient = pubClient.duplicate();
-await Promise.all([pubClient.connect(), subClient.connect()]);
-io.adapter(createAdapter(pubClient, subClient));
+const redis = createClient({ url: process.env.REDIS_URL }); // 저장소 + 발행
+const subClient = redis.duplicate(); // 구독
+await Promise.all([redis.connect(), subClient.connect()]);
+io.adapter(createAdapter(redis, subClient));
 
-setupSocket(io);
+setupSocket(io, redis);
 
 const PORT = Number(process.env.PORT) || 3000;
 

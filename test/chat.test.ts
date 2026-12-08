@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { Server } from "socket.io";
 import { io as connect, type Socket } from "socket.io-client";
 import { Types } from "mongoose";
+import { createClient } from "redis";
 import { app } from "../src/app.js";
 import { setupSocket } from "../src/socket.js";
 import { Room } from "../src/models/room.js";
@@ -11,7 +12,8 @@ import { signupAndLogin } from "./helpers.js";
 
 const httpServer = createServer(app);
 const io = new Server(httpServer);
-setupSocket(io);
+const redis = createClient({ url: process.env.REDIS_URL });
+setupSocket(io, redis);
 
 let url: string;
 let cookie: string;
@@ -20,12 +22,14 @@ let roomB: string;
 const sockets: Socket[] = [];
 
 beforeAll(async () => {
+  await redis.connect();
   await new Promise<void>((resolve) => httpServer.listen(0, resolve));
   url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
 });
 
 afterAll(async () => {
   await io.close();
+  redis.destroy();
 });
 
 beforeEach(async () => {
