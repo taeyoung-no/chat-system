@@ -6,6 +6,8 @@ import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
 
 export const app = express();
 
+app.set("trust proxy", 1);
+
 app.use(express.json());
 app.use(sessionMiddleware);
 
